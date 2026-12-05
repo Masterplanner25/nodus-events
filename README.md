@@ -3,9 +3,10 @@
 **Distributed event bus with Redis pub/sub, source-instance deduplication,
 and pre-rehydration buffering.**
 
-Local-first: events are recorded in the in-process `AuditStore` and optionally
-broadcast over Redis pub/sub when `[redis]` is installed. No required
-external dependencies — the bus works fully in local mode without Redis.
+An `EventBus` broadcasts events over Redis pub/sub and, if you give it an
+`AuditStore`, records every event it publishes there. No required external
+dependencies: Redis needs the `[redis]` extra and a reachable server, and with
+`enabled=False` the bus only records locally.
 
 > **Status:** v0.1.0 — published on [PyPI](https://pypi.org/project/nodus-events/).
 
@@ -26,65 +27,148 @@ pip install "nodus-events[redis]"
 
 | Component | Purpose |
 |---|---|
-| `EventBus` | Publish events locally and optionally via Redis pub/sub |
-| `EventBusConfig` | Connection settings, channel, instance ID, buffer config |
-| `Event` | Typed event record with type, payload, correlation ID, timestamp |
-| `AuditStore` / `InMemoryAuditStore` | Persistent event log (protocol + in-memory impl) |
-| `get_event_bus()` | Process-level singleton factory |
-| `publish_event()` | Convenience wrapper for one-line event emission |
+| `EventBus` | Publish events via Redis pub/sub; record them in an optional audit store |
+| `EventBusConfig` | Redis URL, channel, enabled flag, instance ID, buffer and reconnect settings |
+| `Event` | Event record with type, payload, correlation ID, timestamp |
+| `AuditStore` / `InMemoryAuditStore` | Event log (protocol + in-memory impl), opt-in per bus |
+| `get_event_bus()` / `reset_event_bus()` | Process-level singleton |
+| `publish_event()` | One-line emission through the singleton |
 
 ---
 
-## Quick start
+## Quick start (local only)
 
 ```python
-from nodus_events import publish_event, get_event_bus
+from nodus_events import EventBus, EventBusConfig, InMemoryAuditStore
 
-# One-liner emission (uses process singleton)
-publish_event("user.created", payload={"user_id": "u123"}, correlation_id="req-abc")
+store = InMemoryAuditStore()
+bus = EventBus(EventBusConfig(enabled=False), audit_store=store)
 
-# Direct bus access
-bus = get_event_bus()
+bus.publish("user.created", payload={"user_id": "u123"}, correlation_id="req-abc")
 bus.publish("flow.completed", payload={"flow_id": "f1"})
 
-# Read audit log
-events = bus.audit_store.list()
+for event in store.list():
+    print(event.event_type, event.correlation_id, event.payload)
 ```
+
+Output:
+
+```
+user.created req-abc {'user_id': 'u123'}
+flow.completed None {'flow_id': 'f1'}
+```
+
+`publish()` never raises. It returns `True` only when the event reached Redis;
+with `enabled=False` it records the event in the audit store and returns
+`False`.
+
+**There is no audit store unless you pass `audit_store=`.** Neither `EventBus`
+nor `get_event_bus()` creates one, and the bus has no public attribute for it,
+so keep your own reference.
+
+### Redis is on by default
+
+`EventBusConfig()` reads the environment:
+
+| Field | Environment variable | Default |
+|---|---|---|
+| `redis_url` | `REDIS_URL` | `redis://localhost:6379/0` |
+| `channel` | `NODUS_EVENT_BUS_CHANNEL` | `nodus:events` |
+| `enabled` | `NODUS_EVENT_BUS_ENABLED` (`0`, `false`, `no`, `off` disable) | `True` |
+| `instance_id` | `INSTANCE_ID`, then `HOSTNAME` | the machine's hostname |
+
+So a bus built without a config tries to reach Redis on every publish. When
+Redis is unreachable, or the `redis` package is not installed, each publish
+logs a warning and returns `False`, and a connection attempt can take a couple
+of seconds. **After 3 consecutive failures the bus disables itself for the
+rest of its life**; it does not reconnect later. To run without Redis, pass
+`enabled=False` or set `NODUS_EVENT_BUS_ENABLED=false`.
+
+---
+
+## One-line emission
+
+```python
+from nodus_events import EventBusConfig, get_event_bus, publish_event
+
+bus = get_event_bus(EventBusConfig(enabled=False), audit_store=store)
+publish_event("user.created", payload={"user_id": "u456"})
+print(len(store))
+```
+
+Output (the two events from the quick start, plus this one):
+
+```
+3
+```
+
+`publish_event` publishes through `get_event_bus()`, so configure the singleton
+with its first call.
 
 ---
 
 ## Redis pub/sub
 
 ```python
-from nodus_events import EventBusConfig, get_event_bus
+from nodus_events import EventBus, EventBusConfig
+
+def on_event(event_type, correlation_id):
+    print("received", event_type, correlation_id)
+    return 1  # number of listeners notified; the bus ignores it
 
 config = EventBusConfig(
-    redis_url="redis://localhost:6379",
+    redis_url="redis://localhost:6379/0",
     channel="nodus:events",
-    instance_id="worker-1",   # dedup: ignores events from own instance
+    instance_id="worker-1",   # dedup: skips events published under this ID
 )
 
-bus = get_event_bus(config)
-bus.start_subscriber(callback=lambda event: print(event.event_type))
+bus = EventBus(config)
+bus.mark_rehydrated()          # deliver immediately; see buffering below
+bus.start_subscriber(on_event)
 ```
 
-Events published by this instance are **not** re-delivered to its own
-subscriber — `source_instance_id` deduplication prevents echo loops.
+The subscriber runs on a background daemon thread and calls `on_event` with
+`(event_type, correlation_id)`. **The payload is not passed on**: a receiving
+instance learns which event happened and its correlation ID, not its data. On
+a lost connection the thread reconnects with exponential backoff, from
+`reconnect_base_delay` up to `reconnect_max_delay`. `start_subscriber` does
+nothing on a disabled bus or when a subscriber is already running.
 
-Stop the subscriber and flush buffered events:
+Messages whose `source_instance_id` equals this bus's `instance_id` are
+skipped, which prevents echo loops. **The default `instance_id` is per
+machine, not per process**, so two processes on the same host skip each
+other's events unless each sets its own `instance_id`.
 
 ```python
-bus.stop()
-buffered = bus.drain_buffered_events()   # events received before start_subscriber()
+print(bus.get_status())
+bus.stop(timeout=1.0)
 ```
+
+`get_status()` returns `enabled`, `subscriber_running`, `redis_connected` (it
+pings Redis) and `buffered_events`.
+
+`stop(timeout=None)` sets a stop flag and joins the subscriber thread. The
+thread only checks the flag when a message arrives or the connection drops,
+so **`stop()` without a timeout can block until the next message on the
+channel**. Pass a timeout.
 
 ---
 
 ## Pre-rehydration buffering
 
-Events that arrive over Redis before `start_subscriber()` is called are
-buffered in memory. `drain_buffered_events()` returns them in order after
-the subscriber starts — no events are lost during startup.
+Until `mark_rehydrated()` is called, events that arrive over Redis are not
+delivered to the subscriber callback. They are held in memory instead, up to
+`max_buffer_size`, and events past that limit are dropped. After startup
+re-registration is done:
+
+```python
+bus.mark_rehydrated()
+drained = bus.drain_buffered_events(on_event)   # returns how many were dispatched
+```
+
+`drain_buffered_events(notify_fn)` passes each buffered event to `notify_fn`
+in arrival order. Events that arrive after `mark_rehydrated()` go straight to
+the subscriber callback.
 
 ---
 
@@ -94,14 +178,19 @@ the subscriber starts — no events are lost during startup.
 from nodus_events import EventBusConfig
 
 config = EventBusConfig(
-    redis_url=None,           # None → local-only mode (no Redis)
-    channel="nodus:events",   # Redis pub/sub channel name
+    redis_url="redis://localhost:6379/0",
+    channel="nodus:events",
     enabled=True,
-    instance_id="worker-1",   # unique per process/pod
-    reconnect_delay_secs=5,
-    max_buffer_size=1000,
+    instance_id="worker-1",       # set one per process
+    max_buffer_size=1000,         # pre-rehydration buffer cap
+    reconnect_base_delay=1.0,     # subscriber reconnect backoff, seconds...
+    reconnect_max_delay=30.0,     # ...doubling up to this cap
 )
 ```
+
+The values shown for the last three fields are their defaults; the first four
+default to the environment (table above). `redis_url` cannot be `None`; to run
+without Redis, set `enabled=False`.
 
 ---
 
@@ -110,12 +199,13 @@ config = EventBusConfig(
 ```python
 from nodus_events import Event
 
-# Event fields:
+event = Event("user.created", payload={"user_id": "u123"})
+
 event.event_type          # str
 event.correlation_id      # str | None
-event.source_instance_id  # str
-event.payload             # dict | None
-event.timestamp           # float (UTC epoch seconds)
+event.source_instance_id  # str; "" unless set (the bus sets its instance_id)
+event.payload             # dict; {} when none is given
+event.timestamp           # datetime, timezone-aware UTC
 ```
 
 ---
@@ -125,24 +215,28 @@ event.timestamp           # float (UTC epoch seconds)
 ```python
 from nodus_events import AuditStore, InMemoryAuditStore
 
-store = InMemoryAuditStore()
+store = InMemoryAuditStore()             # keeps the newest 10,000 (max_size=)
 store.record(event)
-events = store.list()                    # all events
+events = store.list()                    # the 100 most recent
 events = store.list(event_type="user.created")
 events = store.list(limit=50)
+assert isinstance(store, AuditStore)     # a runtime-checkable Protocol
 ```
 
-Implement `AuditStore` to back the log with a database.
+Implement `record(event)` and `list(event_type=None, limit=100)` to back the
+log with a database. An exception from `record` is swallowed by `publish`.
 
 ---
 
 ## Singleton management
 
 ```python
-from nodus_events import get_event_bus, reset_event_bus
+from nodus_events import EventBusConfig, get_event_bus, reset_event_bus
 
-bus = get_event_bus(config)   # creates singleton on first call
-bus2 = get_event_bus()        # returns same instance (config ignored)
+reset_event_bus()
+bus = get_event_bus(EventBusConfig(enabled=False))    # creates the singleton
+bus2 = get_event_bus(EventBusConfig(channel="other")) # same instance; config ignored
+assert bus is bus2
 
 # In tests — reset between cases:
 reset_event_bus()
@@ -152,13 +246,16 @@ reset_event_bus()
 
 ## Design
 
-- **No required dependencies.** Local mode works with zero extras.
-  Redis is opt-in via `[redis]` extra.
-- **Source-instance dedup.** Each bus has a unique `instance_id`;
-  events it published are not re-delivered to itself.
-- **Pre-rehydration buffer.** Events arriving before `start_subscriber()`
-  are buffered so no events are dropped during startup.
-- **Thread-safe.** Singleton creation and audit store use `threading.Lock`.
+- **No required dependencies.** Redis is opt-in via the `[redis]` extra, but
+  `enabled` defaults to `True`; see [Redis is on by default](#redis-is-on-by-default).
+- **Source-instance dedup.** A bus skips messages published under its own
+  `instance_id`.
+- **Pre-rehydration buffer.** Events arriving before `mark_rehydrated()` are
+  buffered (up to `max_buffer_size`) and replayed by `drain_buffered_events()`.
+- **Non-fatal.** `publish` never raises; a failing subscriber callback is
+  logged and skipped.
+- **Thread-safe.** Singleton creation, publishing, the audit store and the
+  buffer use `threading.Lock`.
 
 ---
 

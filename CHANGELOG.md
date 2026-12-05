@@ -16,23 +16,30 @@ Initial release.
 ### Added
 
 - **`EventBusConfig`** — connection and behaviour settings. Fields:
-  `redis_url` (None → local-only), `channel`, `enabled`, `instance_id`,
-  `reconnect_delay_secs`, `max_buffer_size`.
+  `redis_url` (default `$REDIS_URL`, else `redis://localhost:6379/0`),
+  `channel`, `enabled` (default true; `NODUS_EVENT_BUS_ENABLED`),
+  `instance_id`, `max_buffer_size`, `reconnect_base_delay`,
+  `reconnect_max_delay`. Local-only mode is `enabled=False`.
 
-- **`Event`** — typed event record. Fields: `event_type`, `correlation_id`,
-  `source_instance_id`, `payload` (dict | None), `timestamp` (UTC epoch float).
+- **`Event`** — event record. Fields: `event_type`, `correlation_id`,
+  `source_instance_id`, `payload` (dict), `timestamp` (timezone-aware UTC
+  `datetime`).
 
 - **`AuditStore`** — protocol: `record(event)`, `list(event_type?, limit?)`.
 
 - **`InMemoryAuditStore`** — thread-safe in-memory `AuditStore` implementation.
 
-- **`EventBus`** — publishes events locally (audit store) and optionally via
-  Redis pub/sub.
+- **`EventBus`** — publishes events via Redis pub/sub and records them in an
+  optional audit store (`audit_store=`).
   `publish(event_type, correlation_id?, payload?)` → bool.
-  `start_subscriber(callback)` — background Redis subscriber thread.
-  `stop()` — stops subscriber.
-  `drain_buffered_events()` — returns events buffered before subscriber start.
-  `get_status()` — dict with connection state and counters.
+  `start_subscriber(notify_fn)` — background Redis subscriber thread; calls
+  `notify_fn(event_type, correlation_id)`.
+  `stop(timeout?)` — stops subscriber.
+  `mark_rehydrated()` — ends buffering.
+  `drain_buffered_events(notify_fn)` — dispatches events buffered before
+  `mark_rehydrated()`; returns the count.
+  `get_status()` — dict: `enabled`, `subscriber_running`, `redis_connected`,
+  `buffered_events`.
 
 - **`get_event_bus(config?, audit_store?)`** — process-level singleton.
   First call creates; subsequent calls return cached instance.
@@ -46,8 +53,8 @@ Initial release.
   instance from re-processing its own events via Redis.
 
 - **Pre-rehydration buffering** — events received over Redis before
-  `start_subscriber()` is called are held in a bounded buffer and returned
-  by `drain_buffered_events()`.
+  `mark_rehydrated()` is called are held in a bounded buffer and dispatched
+  by `drain_buffered_events(notify_fn)`.
 
 - **17 tests** in `tests/test_events.py`. Uses `fakeredis` to test Redis
   paths without a live server.
@@ -55,4 +62,7 @@ Initial release.
 - **No required dependencies** — local mode is pure stdlib. Optional
   `[redis]` extra adds `redis>=4.0.0`.
 
-[0.1.0]: https://github.com/Masterplanner25/nodus-events/releases/tag/v0.1.0
+No git tags or GitHub releases exist for this package; each version links to
+its PyPI release.
+
+[0.1.0]: https://pypi.org/project/nodus-events/0.1.0/
