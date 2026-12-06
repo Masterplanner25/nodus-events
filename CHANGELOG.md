@@ -7,6 +7,24 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+**Events that were dropped are now delivered.** The default `instance_id` is per
+process (#4), so processes sharing a host or a pod, which used to skip each
+other's events, now receive them. A setup that relied on `HOSTNAME` to make
+processes skip each other must set `INSTANCE_ID` instead. Under the README's
+Compatibility rules a change to which events are delivered makes the next release a
+minor (0.2.0).
+
+### Changed
+
+- **#4: the default `instance_id` is per process, not per host.** It was
+  `INSTANCE_ID`, else `HOSTNAME`, else the host name. Two processes on one machine,
+  or worker processes in one Kubernetes pod, shared it, and each silently dropped
+  the other's events while `publish()` returned `True`.
+  - **New default.** `INSTANCE_ID` if set, else `host:pid:random`, made once per
+    process and again after a `fork()`.
+  - **`HOSTNAME`** is no longer read, since it names the pod, not the process.
+  - **`INSTANCE_ID`** stays the explicit way to make processes one instance.
+
 ### Added
 
 - **The published payload reaches subscribers (#6).** `publish()` put `payload` on

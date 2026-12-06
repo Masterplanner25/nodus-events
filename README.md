@@ -75,7 +75,7 @@ so keep your own reference.
 | `redis_url` | `REDIS_URL` | `redis://localhost:6379/0` |
 | `channel` | `NODUS_EVENT_BUS_CHANNEL` | `nodus:events` |
 | `enabled` | `NODUS_EVENT_BUS_ENABLED` (`0`, `false`, `no`, `off` disable) | `True` |
-| `instance_id` | `INSTANCE_ID`, then `HOSTNAME` | the machine's hostname |
+| `instance_id` | `INSTANCE_ID` | `host:pid:random`, one per process |
 
 So a bus built without a config tries to reach Redis on every publish. When
 Redis is unreachable, or the `redis` package is not installed, each publish
@@ -146,9 +146,18 @@ a lost connection the thread reconnects with exponential backoff, from
 nothing on a disabled bus or when a subscriber is already running.
 
 Messages whose `source_instance_id` equals this bus's `instance_id` are
-skipped, which prevents echo loops. **The default `instance_id` is per
-machine, not per process**, so two processes on the same host skip each
-other's events unless each sets its own `instance_id`.
+skipped, which prevents echo loops.
+- **The default `instance_id` is per process**, `host:pid:random`, so two
+  processes on one host receive each other's events. Every default bus in one
+  process shares the id, so they skip each other's events too. A forked child
+  gets its own.
+- **To make processes act as one instance**, give them the same `INSTANCE_ID`;
+  they then skip each other's events.
+- **`HOSTNAME` is no longer used.** In Kubernetes it names the pod, which all of
+  its worker processes share.
+
+Through 0.1.0 the default was `HOSTNAME` or the host name, so two processes on
+one machine silently dropped each other's events (#4).
 
 ```python
 print(bus.get_status())
@@ -194,7 +203,7 @@ config = EventBusConfig(
     redis_url="redis://localhost:6379/0",
     channel="nodus:events",
     enabled=True,
-    instance_id="worker-1",       # set one per process
+    instance_id="worker-1",       # optional; the default is per process
     max_buffer_size=1000,         # pre-rehydration buffer cap
     reconnect_base_delay=1.0,     # subscriber reconnect backoff, seconds...
     reconnect_max_delay=30.0,     # ...doubling up to this cap
