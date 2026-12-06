@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 _SINGLETON: Optional["EventBus"] = None
 _SINGLETON_LOCK = threading.Lock()
 
+# How long the subscriber waits for a message before checking whether it has
+# been asked to stop. It bounds how long stop() takes once subscribed (#3).
+_POLL_SECONDS = 0.2
+# The subscriber's connect timeout, as the publisher's: without one a connect
+# to an unreachable Redis waits for the OS timeout, and stop() with it.
+_CONNECT_TIMEOUT_SECONDS = 1
+
 # notify_fn(event_type, correlation_id), or with with_payload=True
 # notify_fn(event_type, correlation_id, payload).
 _NOTIFY_FN_TYPE = Callable[..., int]
@@ -180,9 +187,21 @@ class EventBus:
         logger.info("[EventBus] subscriber started (channel=%s)", self._config.channel)
 
     def stop_subscriber(self) -> None:
+        """Ask the subscriber thread to stop, without waiting for it. Once
+        subscribed it exits within about 0.2 s; while waiting to reconnect, at
+        once; while connecting, when the attempt ends (at most 1 s)."""
         self._stop_event.set()
 
     def stop(self, timeout: Optional[float] = None) -> None:
+        """Stop the subscriber thread and wait for it, at most *timeout*
+        seconds. Once subscribed, the thread checks for the request every
+        0.2 s and closes its Redis connection on the way out, so this returns
+        promptly whether or not messages arrive. A stop during a reconnect
+        backoff is immediate, and one during a connection attempt waits for
+        it (at most 1 s). Through 0.1.0 the thread only noticed
+        the request when a message arrived, so ``stop()`` without a timeout
+        could block indefinitely, and with one, it returned with the thread
+        still running (#3)."""
         self._stop_event.set()
         t = self._subscriber_thread
         if t is not None:
@@ -278,14 +297,20 @@ class EventBus:
         delay = self._config.reconnect_base_delay
 
         while not self._stop_event.is_set():
+            pubsub = None
             try:
-                r = _redis.from_url(self._config.redis_url, decode_responses=True)
+                r = _redis.from_url(
+                    self._config.redis_url,
+                    decode_responses=True,
+                    socket_connect_timeout=_CONNECT_TIMEOUT_SECONDS,
+                )
                 pubsub = r.pubsub(ignore_subscribe_messages=True)
                 pubsub.subscribe(self._config.channel)
                 delay = self._config.reconnect_base_delay
-                for message in pubsub.listen():
-                    if self._stop_event.is_set():
-                        break
+                # Poll instead of blocking in listen(), so a stop request is
+                # seen within _POLL_SECONDS even on a quiet channel (#3).
+                while not self._stop_event.is_set():
+                    message = pubsub.get_message(timeout=_POLL_SECONDS)
                     if message is None or message.get("type") != "message":
                         continue
                     self._handle_message(message.get("data", ""), notify_fn, with_payload)
@@ -293,8 +318,15 @@ class EventBus:
                 if self._stop_event.is_set():
                     break
                 logger.warning("[EventBus] subscriber lost connection (%s) — reconnect in %.1fs", exc, delay)
-                time.sleep(delay)
+                # wait() rather than sleep(), so stop() also ends the backoff.
+                self._stop_event.wait(delay)
                 delay = min(delay * 2, self._config.reconnect_max_delay)
+            finally:
+                if pubsub is not None:
+                    try:
+                        pubsub.close()
+                    except Exception:
+                        pass
 
     def _handle_message(
         self, data: str, notify_fn: _NOTIFY_FN_TYPE, with_payload: bool = False
