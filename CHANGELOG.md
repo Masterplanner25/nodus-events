@@ -60,6 +60,19 @@ minor (0.2.0).
 
 ### Fixed
 
+- **#3: `stop()` blocked until the next message arrived, and the thread outlived
+  `stop(timeout=...)`.** The subscriber sat in `pubsub.listen()`, which blocks until
+  a message arrives, and checked the stop flag only then. So `stop()` without a
+  timeout waited for another instance to publish, and `stop(timeout=N)` returned
+  after the full N seconds with the thread still running and its subscription open.
+  Now:
+  - **Polling.** The subscriber polls with `get_message(timeout=0.2)`, checks the
+    flag on every poll, and closes the pubsub connection in a `finally`.
+  - **Backoff.** The reconnect wait is `Event.wait()`, not `time.sleep()`, so a
+    stop interrupts it (it could be 30 s).
+  - **Connect timeout.** The subscriber connects with a 1 s timeout, as the
+    publisher does. Without one, a stop during a connect to an unreachable address
+    waited for the OS connect timeout.
 - **A channel message that was valid JSON but not an object dropped the subscriber's
   connection.** `_handle_message` called `.get()` on it, the error escaped into the
   subscriber loop, and the loop treated it as a lost connection: it disconnected and

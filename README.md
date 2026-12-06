@@ -185,10 +185,18 @@ bus.stop(timeout=1.0)
 - `redis_connected` (it pings Redis);
 - `buffered_events`.
 
-`stop(timeout=None)` sets a stop flag and joins the subscriber thread. The
-thread only checks the flag when a message arrives or the connection drops,
-so **`stop()` without a timeout can block until the next message on the
-channel**. Pass a timeout.
+`stop(timeout=None)` sets a stop flag and joins the subscriber thread, which
+closes its Redis subscription on the way out:
+- **Once subscribed,** the thread checks the flag every 0.2 s, so `stop()`
+  returns promptly whether or not messages arrive.
+- **During a reconnect backoff,** it returns at once.
+- **During a connection attempt,** it waits for that attempt, at most 1 s, the
+  subscriber's connect timeout.
+
+`stop_subscriber()` sets the flag without waiting. Through 0.1.0 the thread
+noticed the flag only when a message arrived: `stop()` without a timeout could
+block until another instance published, and with one it returned with the
+thread still running (#3).
 
 ---
 
