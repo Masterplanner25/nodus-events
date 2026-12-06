@@ -73,6 +73,11 @@ minor (0.2.0).
   - **Connect timeout.** The subscriber connects with a 1 s timeout, as the
     publisher does. Without one, a stop during a connect to an unreachable address
     waited for the OS connect timeout.
+- **#7: `bus.py` leftovers.** Its module docstring said to "pass on_event callback"
+  for the audit store, but there is no such parameter (`EventBus(on_event=...)` is a
+  `TypeError`); it now names `audit_store=`. The unused `_SINGLETON` /
+  `_SINGLETON_LOCK` globals are removed: the singleton is `_BUS` in `__init__.py`,
+  behind `get_event_bus()`.
 - **A channel message that was valid JSON but not an object dropped the subscriber's
   connection.** `_handle_message` called `.get()` on it, the error escaped into the
   subscriber loop, and the loop treated it as a lost connection: it disconnected and
