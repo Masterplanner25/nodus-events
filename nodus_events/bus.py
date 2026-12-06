@@ -6,7 +6,13 @@ Key behaviours:
 - Exponential reconnect backoff: 1s → 30s cap on subscriber thread
 - Graceful degradation: Redis unavailable → publishing pauses after 3 straight
   failures and retries after a backoff (never raises to callers)
-- Optional AuditStore: pass on_event callback to persist events to a DB
+- Optional AuditStore: pass ``EventBus(config, audit_store=...)`` to record every
+  published event locally
+- Subscribers get ``(event_type, correlation_id)``, or with ``with_payload=True``
+  also the payload
+
+The process-level singleton is ``nodus_events.get_event_bus()``, in
+``__init__.py``.
 """
 from __future__ import annotations
 
@@ -20,9 +26,6 @@ from .audit import AuditStore, Event, InMemoryAuditStore
 from .config import EventBusConfig
 
 logger = logging.getLogger(__name__)
-
-_SINGLETON: Optional["EventBus"] = None
-_SINGLETON_LOCK = threading.Lock()
 
 # How long the subscriber waits for a message before checking whether it has
 # been asked to stop. It bounds how long stop() takes once subscribed (#3).
