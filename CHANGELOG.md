@@ -9,6 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The published payload reaches subscribers (#6).** `publish()` put `payload` on
+  the wire, but the receiving side passed only `(event_type, correlation_id)` to the
+  callback, and the pre-rehydration buffer kept only that pair, so no other instance
+  could read it. `start_subscriber(notify_fn, with_payload=True)` and
+  `drain_buffered_events(notify_fn, with_payload=True)` now call
+  `notify_fn(event_type, correlation_id, payload)`. The payload is a dict, `{}` when
+  the message has none or a non-dict one. Both paths go through one helper, and the
+  buffer now keeps the payload, so a drained event matches a live one. The default
+  is unchanged: two-argument callbacks keep working.
 - **`py.typed`.** The package already had type hints, but without this marker mypy
   and other type checkers ignored them in an installed copy.
 - **PyPI metadata.** Adds classifiers (Python 3.11–3.13, `Typing :: Typed`), keywords,
@@ -16,6 +25,13 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   than the deprecated `{ text = ... }` table.
 - **README: "Compatibility".** Lists what nodus-sdk imports, the JSON message
   instances share over Redis, and which changes break either.
+
+### Fixed
+
+- **A channel message that was valid JSON but not an object dropped the subscriber's
+  connection.** `_handle_message` called `.get()` on it, the error escaped into the
+  subscriber loop, and the loop treated it as a lost connection: it disconnected and
+  reconnected after a backoff delay. Such messages are now ignored.
 
 ---
 

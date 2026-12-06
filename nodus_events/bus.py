@@ -23,7 +23,9 @@ logger = logging.getLogger(__name__)
 _SINGLETON: Optional["EventBus"] = None
 _SINGLETON_LOCK = threading.Lock()
 
-_NOTIFY_FN_TYPE = Callable[[str, Optional[str]], int]
+# notify_fn(event_type, correlation_id), or with with_payload=True
+# notify_fn(event_type, correlation_id, payload).
+_NOTIFY_FN_TYPE = Callable[..., int]
 
 
 class EventBus:
@@ -49,7 +51,9 @@ class EventBus:
         self._stop_event = threading.Event()
         self._consecutive_failures = 0
         self._max_failures = 3
-        self._pre_rehydration_buffer: list[tuple[str, Optional[str]]] = []
+        # (event_type, correlation_id, payload): the payload is kept so a
+        # drained event carries the same data as a live one (#6).
+        self._pre_rehydration_buffer: list[tuple[str, Optional[str], dict]] = []
         self._buffer_lock = threading.Lock()
         self._rehydrated = False
 
@@ -120,13 +124,21 @@ class EventBus:
 
     # ── Subscriber ────────────────────────────────────────────────────────────
 
-    def start_subscriber(self, notify_fn: _NOTIFY_FN_TYPE) -> None:
+    def start_subscriber(
+        self, notify_fn: _NOTIFY_FN_TYPE, *, with_payload: bool = False
+    ) -> None:
         """Start the background subscriber daemon thread.
 
         Args:
-            notify_fn: Called with ``(event_type, correlation_id)`` for each
-                       received message.  Should return the number of listeners
-                       notified.  Called from the daemon thread.
+            notify_fn: Called for each received message, from the daemon
+                       thread, with ``(event_type, correlation_id)``, or with
+                       ``(event_type, correlation_id, payload)`` when
+                       *with_payload* is true. Should return the number of
+                       listeners notified.
+            with_payload: Also pass the published ``payload`` dict (``{}``
+                       when the message has none). Off by default so existing
+                       two-argument callbacks keep working. Through 0.1.0
+                       the payload was published but never delivered (#6).
         """
         if not self._enabled:
             return
@@ -135,7 +147,7 @@ class EventBus:
         self._stop_event.clear()
         self._subscriber_thread = threading.Thread(
             target=self._subscriber_loop,
-            args=(notify_fn,),
+            args=(notify_fn, with_payload),
             name="nodus-event-bus-subscriber",
             daemon=True,
         )
@@ -162,8 +174,14 @@ class EventBus:
         """
         self._rehydrated = True
 
-    def drain_buffered_events(self, notify_fn: _NOTIFY_FN_TYPE) -> int:
+    def drain_buffered_events(
+        self, notify_fn: _NOTIFY_FN_TYPE, *, with_payload: bool = False
+    ) -> int:
         """Dispatch all pre-rehydration buffered events.
+
+        *with_payload* works as for :meth:`start_subscriber`: the buffer keeps
+        each event's payload, so a drained event carries the same data as one
+        delivered live.
 
         Returns:
             Number of events drained.
@@ -174,9 +192,9 @@ class EventBus:
         if not pending:
             return 0
         dispatched = 0
-        for event_type, correlation_id in pending:
+        for event_type, correlation_id, payload in pending:
             try:
-                notify_fn(event_type, correlation_id)
+                self._notify(notify_fn, with_payload, event_type, correlation_id, payload)
                 dispatched += 1
             except Exception as exc:
                 logger.warning("[EventBus] drain notify failed: %s", exc)
@@ -204,7 +222,22 @@ class EventBus:
         except Exception:
             return False
 
-    def _subscriber_loop(self, notify_fn: _NOTIFY_FN_TYPE) -> None:
+    @staticmethod
+    def _notify(
+        notify_fn: _NOTIFY_FN_TYPE,
+        with_payload: bool,
+        event_type: str,
+        correlation_id: Optional[str],
+        payload: dict,
+    ) -> None:
+        """The one place a callback is invoked, so the live and the drain paths
+        pass the same arguments."""
+        if with_payload:
+            notify_fn(event_type, correlation_id, payload)
+        else:
+            notify_fn(event_type, correlation_id)
+
+    def _subscriber_loop(self, notify_fn: _NOTIFY_FN_TYPE, with_payload: bool = False) -> None:
         import redis as _redis  # noqa: PLC0415
         delay = self._config.reconnect_base_delay
 
@@ -219,7 +252,7 @@ class EventBus:
                         break
                     if message is None or message.get("type") != "message":
                         continue
-                    self._handle_message(message.get("data", ""), notify_fn)
+                    self._handle_message(message.get("data", ""), notify_fn, with_payload)
             except Exception as exc:
                 if self._stop_event.is_set():
                     break
@@ -227,30 +260,39 @@ class EventBus:
                 time.sleep(delay)
                 delay = min(delay * 2, self._config.reconnect_max_delay)
 
-    def _handle_message(self, data: str, notify_fn: _NOTIFY_FN_TYPE) -> None:
+    def _handle_message(
+        self, data: str, notify_fn: _NOTIFY_FN_TYPE, with_payload: bool = False
+    ) -> None:
         try:
-            payload = json.loads(data)
+            message = json.loads(data)
         except (json.JSONDecodeError, TypeError):
+            return
+        if not isinstance(message, dict):
             return
 
         # Skip own-instance messages
-        source = payload.get("source_instance_id")
+        source = message.get("source_instance_id")
         if source == self._config.instance_id:
             return
 
-        event_type = payload.get("event_type")
+        event_type = message.get("event_type")
         if not event_type or not isinstance(event_type, str):
             return
 
-        correlation_id: Optional[str] = payload.get("correlation_id") or None
+        correlation_id: Optional[str] = message.get("correlation_id") or None
+        # The event's own data (#6). Not a dict: treat as no payload, as the
+        # publisher sends {} when it has none.
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
 
         if not self._rehydrated:
             with self._buffer_lock:
                 if len(self._pre_rehydration_buffer) < self._config.max_buffer_size:
-                    self._pre_rehydration_buffer.append((event_type, correlation_id))
+                    self._pre_rehydration_buffer.append((event_type, correlation_id, payload))
             return
 
         try:
-            notify_fn(event_type, correlation_id)
+            self._notify(notify_fn, with_payload, event_type, correlation_id, payload)
         except Exception as exc:
             logger.warning("[EventBus] notify_fn failed: %s", exc)

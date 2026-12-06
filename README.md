@@ -128,8 +128,19 @@ bus.start_subscriber(on_event)
 ```
 
 The subscriber runs on a background daemon thread and calls `on_event` with
-`(event_type, correlation_id)`. **The payload is not passed on**: a receiving
-instance learns which event happened and its correlation ID, not its data. On
+`(event_type, correlation_id)`. To receive the published payload too, opt in:
+
+```python
+def on_event_with_data(event_type, correlation_id, payload):
+    print("received", event_type, correlation_id, payload)   # payload is a dict, {} if none
+    return 1
+
+bus.start_subscriber(on_event_with_data, with_payload=True)
+```
+
+`with_payload` is off by default, so two-argument callbacks keep working.
+Through 0.1.0 the payload was published but never delivered: a receiving
+instance learned which event happened, not its data (#6). On
 a lost connection the thread reconnects with exponential backoff, from
 `reconnect_base_delay` up to `reconnect_max_delay`. `start_subscriber` does
 nothing on a disabled bus or when a subscriber is already running.
@@ -168,7 +179,9 @@ drained = bus.drain_buffered_events(on_event)   # returns how many were dispatch
 
 `drain_buffered_events(notify_fn)` passes each buffered event to `notify_fn`
 in arrival order. Events that arrive after `mark_rehydrated()` go straight to
-the subscriber callback.
+the subscriber callback. The buffer keeps each event's payload. Drain with the
+same `with_payload=` you gave `start_subscriber()`, and a buffered event reaches
+the callback exactly as a live one would.
 
 ---
 
