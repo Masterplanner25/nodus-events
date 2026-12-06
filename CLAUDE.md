@@ -43,8 +43,22 @@ in a venv without it the whole file is skipped and pytest still exits 0. Read th
 line: it must say `passed`, not `skipped`. The language repo's `.venv` has `fakeredis`
 and this package editable.
 
-**There is no CI in this repo.** A local run is the only check. `ruff check .` is not
-clean today and there is no ruff config here, so it is not a gate.
+`ruff check .` is not clean today and there is no ruff config here, so it is not a gate.
+
+**CI** (`.github/workflows/ci.yml`, since 2026-12-06) has two jobs:
+- **`test`**, the required status check on `main` (branches up to date, applied to
+  admins). It runs pytest on Python 3.11, 3.12 and 3.13, the versions the classifiers
+  list, and **fails on any skip**, because of the module-level `importorskip` above. It
+  builds the wheel and sdist and runs `twine check`. From `/tmp`, it installs the wheel
+  **without extras** and checks four things: the root exports import, `redis` is
+  absent, `py.typed` and `LICENSE` ship, and a local-only bus records an event. If the
+  job is renamed, the protection rule has to change with it.
+- **`dependents`**, not required. It clones nodus-sdk, installs it with
+  `[workflow,redis,dev]` and then this checkout over it, and runs
+  `tests/test_bridges_redis.py` and `tests/test_optional_bridges_attach_something.py`.
+  Their skips for other optional packages (nodus-auth, nodus-http, nodus-observability,
+  nodus-extension) are expected; a skip naming nodus-events fails the job. Locally: 17
+  passed, 14 skipped, all for those other packages.
 
 ## Gotchas
 
