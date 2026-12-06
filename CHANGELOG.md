@@ -9,7 +9,8 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 **Events that were dropped are now delivered.** The default `instance_id` is per
 process (#4), so processes sharing a host or a pod, which used to skip each
-other's events, now receive them. A setup that relied on `HOSTNAME` to make
+other's events, now receive them. A bus whose publishes failed recovers when Redis
+does (#5), where it used to stay off. A setup that relied on `HOSTNAME` to make
 processes skip each other must set `INSTANCE_ID` instead. Under the README's
 Compatibility rules a change to which events are delivered makes the next release a
 minor (0.2.0).
@@ -24,6 +25,19 @@ minor (0.2.0).
     process and again after a `fork()`.
   - **`HOSTNAME`** is no longer read, since it names the pod, not the process.
   - **`INSTANCE_ID`** stays the explicit way to make processes one instance.
+- **#5: three failed publishes no longer disable the bus for good.** `publish()`
+  set the bus's `enabled` flag to `False` after 3 consecutive failures, and nothing
+  ever set it back. So a Redis restart or a brief network blip turned cross-instance
+  events off for the life of the process, `start_subscriber()` became a no-op, and
+  `get_status()` reported `redis_connected: False` without checking.
+  - **Pause, then retry.** After 3 failures publishing now *pauses*: `publish()`
+    returns `False` at once without trying Redis. Once the pause ends, the next
+    publish tries again; a success ends the pause, and a failure doubles it.
+  - **Backoff.** The pause uses the subscriber's backoff settings
+    (`reconnect_base_delay` 1 s, up to `reconnect_max_delay` 30 s) and the
+    monotonic clock.
+  - **`enabled`** stays the configuration switch and never changes at runtime.
+  - **`get_status()`** gains `publish_paused` and `publish_retry_in`.
 
 ### Added
 

@@ -4,7 +4,8 @@ Key behaviours:
 - Source-instance dedup: skip messages where source matches this instance's ID
 - Pre-rehydration buffer: queue events received before mark_rehydrated() is called
 - Exponential reconnect backoff: 1s → 30s cap on subscriber thread
-- Graceful degradation: Redis unavailable → local-only mode (never raises to callers)
+- Graceful degradation: Redis unavailable → publishing pauses after 3 straight
+  failures and retries after a backoff (never raises to callers)
 - Optional AuditStore: pass on_event callback to persist events to a DB
 """
 from __future__ import annotations
@@ -44,6 +45,10 @@ class EventBus:
     ) -> None:
         self._config = config or EventBusConfig()
         self._audit = audit_store
+        # The configuration switch. It never changes at runtime: failures pause
+        # publishing (below) instead. Through 0.1.0, 3 failed publishes set
+        # this to False for the life of the process, so the bus never
+        # recovered when Redis did (#5).
         self._enabled = self._config.enabled
         self._pub_lock = threading.Lock()
         self._pub_client = None
@@ -51,6 +56,12 @@ class EventBus:
         self._stop_event = threading.Event()
         self._consecutive_failures = 0
         self._max_failures = 3
+        # After _max_failures straight failures, publish() returns False
+        # without trying until _paused_until (monotonic seconds), then tries
+        # once. The pause starts at reconnect_base_delay and doubles on each
+        # failed retry, up to reconnect_max_delay, the subscriber's backoff.
+        self._paused_until: Optional[float] = None
+        self._pause_delay = self._config.reconnect_base_delay
         # (event_type, correlation_id, payload): the payload is kept so a
         # drained event carries the same data as a live one (#6).
         self._pre_rehydration_buffer: list[tuple[str, Optional[str], dict]] = []
@@ -58,6 +69,9 @@ class EventBus:
         self._rehydrated = False
 
     # ── Publisher ──────────────────────────────────────────────────────────────
+
+    def _monotonic(self) -> float:
+        return time.monotonic()
 
     def _get_pub_client(self):
         if self._pub_client is None:
@@ -79,7 +93,11 @@ class EventBus:
     ) -> bool:
         """Publish *event_type* to all instances via Redis pub/sub.
 
-        Never raises — returns False on any error.
+        Never raises — returns False on any error. After 3 consecutive
+        failures, publishing pauses: calls return False at once, without
+        trying Redis, until a backoff (``reconnect_base_delay`` doubling up to
+        ``reconnect_max_delay``) has passed. Then one call tries again, and a
+        success ends the pause.
         """
         event = Event(
             event_type=event_type,
@@ -104,23 +122,30 @@ class EventBus:
         })
 
         with self._pub_lock:
+            if self._paused_until is not None and self._monotonic() < self._paused_until:
+                return False
             try:
                 client = self._get_pub_client()
                 client.publish(self._config.channel, message)
-                self._consecutive_failures = 0
-                return True
             except Exception as exc:
                 self._consecutive_failures += 1
+                self._pub_client = None
                 if self._consecutive_failures >= self._max_failures:
-                    self._enabled = False
+                    self._paused_until = self._monotonic() + self._pause_delay
                     logger.warning(
-                        "[EventBus] disabled after %d consecutive failures: %s",
-                        self._consecutive_failures, exc,
+                        "[EventBus] publishing paused for %.1fs after %d consecutive failures: %s",
+                        self._pause_delay, self._consecutive_failures, exc,
                     )
+                    self._pause_delay = min(self._pause_delay * 2, self._config.reconnect_max_delay)
                 else:
                     logger.warning("[EventBus] publish failed: %s", exc)
-                self._pub_client = None
                 return False
+            if self._paused_until is not None:
+                logger.info("[EventBus] publishing resumed")
+            self._consecutive_failures = 0
+            self._paused_until = None
+            self._pause_delay = self._config.reconnect_base_delay
+            return True
 
     # ── Subscriber ────────────────────────────────────────────────────────────
 
@@ -201,8 +226,19 @@ class EventBus:
         return dispatched
 
     def get_status(self) -> dict:
+        """``enabled`` is the configuration switch. ``publish_paused`` is true
+        while failed publishes have paused publishing, and
+        ``publish_retry_in`` gives the seconds until the next attempt (``None``
+        when not paused)."""
+        with self._pub_lock:
+            paused_until = self._paused_until
+        retry_in = None
+        if paused_until is not None:
+            retry_in = max(0.0, paused_until - self._monotonic())
         return {
             "enabled": self._enabled,
+            "publish_paused": paused_until is not None,
+            "publish_retry_in": retry_in,
             "subscriber_running": bool(
                 self._subscriber_thread and self._subscriber_thread.is_alive()
             ),

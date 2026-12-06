@@ -80,8 +80,21 @@ so keep your own reference.
 So a bus built without a config tries to reach Redis on every publish. When
 Redis is unreachable, or the `redis` package is not installed, each publish
 logs a warning and returns `False`, and a connection attempt can take a couple
-of seconds. **After 3 consecutive failures the bus disables itself for the
-rest of its life**; it does not reconnect later. To run without Redis, pass
+of seconds.
+
+**After 3 consecutive failures, publishing pauses and then retries:**
+- **During the pause,** `publish()` returns `False` at once without trying Redis,
+  so callers don't wait on a dead connection. The event is still recorded in the
+  audit store.
+- **When the pause ends,** the next publish tries once. A success ends the pause;
+  a failure starts a new pause twice as long.
+- **The pause** starts at `reconnect_base_delay` (1 s) and is capped at
+  `reconnect_max_delay` (30 s), the same backoff the subscriber uses to
+  reconnect.
+- **The subscriber** is not affected and reconnects on its own.
+
+Through 0.1.0, 3 failures disabled the bus for the rest of the process, and it
+never recovered when Redis came back (#5). To run without Redis, pass
 `enabled=False` or set `NODUS_EVENT_BUS_ENABLED=false`.
 
 ---
@@ -164,8 +177,13 @@ print(bus.get_status())
 bus.stop(timeout=1.0)
 ```
 
-`get_status()` returns `enabled`, `subscriber_running`, `redis_connected` (it
-pings Redis) and `buffered_events`.
+`get_status()` returns:
+- `enabled`: the configuration switch, which failures never change;
+- `publish_paused`, and `publish_retry_in` (seconds until the next attempt, or
+  `None`);
+- `subscriber_running`;
+- `redis_connected` (it pings Redis);
+- `buffered_events`.
 
 `stop(timeout=None)` sets a stop flag and joins the subscriber thread. The
 thread only checks the flag when a message arrives or the connection drops,
