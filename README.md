@@ -244,6 +244,42 @@ reset_event_bus()
 
 ---
 
+## Compatibility
+
+Three things depend on this package not changing under them.
+
+**nodus-sdk's imports.** It takes `EventBus`, `EventBusConfig` and
+`get_event_bus` from the package root, builds `EventBusConfig(redis_url=...,
+channel=...)`, and passes the config as the first positional argument of
+`EventBus(...)` and `get_event_bus(...)`. CI's `dependents` job runs nodus-sdk's
+nodus-events tests against every change here.
+
+**The message on the Redis channel.** It's a JSON object with `event_type`,
+`correlation_id`, `source_instance_id` and `payload`. Processes on different
+releases can share one channel during a rolling upgrade, so an older receiver
+must still understand what a newer sender publishes, and the reverse.
+
+**Your code.** It uses the `Event` record (`event_type`, `correlation_id`,
+`source_instance_id`, `payload`, `timestamp`), the `AuditStore` protocol
+(`record`, `list`), and the callback passed to `start_subscriber` /
+`drain_buffered_events`.
+
+**What counts as breaking:**
+
+| Change | Effect on existing code | Kind |
+|---|---|---|
+| A root export (`EventBus`, `EventBusConfig`, `get_event_bus`, ...) removed or renamed, or `EventBusConfig`'s `redis_url` / `channel` changed | nodus-sdk breaks | Breaking |
+| A key removed or renamed in the Redis message, or a new key a receiver *requires* | Instances on different releases drop or misread each other's events | Breaking |
+| `Event` / `AuditStore` fields or methods removed or renamed, or the subscriber callback's arguments changed | Custom stores and callbacks break | Breaking |
+| When an event is delivered, deduplicated, buffered or dropped | Subscribers see different events | Breaking (behaviour) |
+| New optional key in the message (receivers ignore unknown keys), config field with a default, or method | None | Compatible |
+
+Before 1.0, a compatible change takes a patch release and a breaking change a
+minor release (0.x → 0.x+1). A breaking change's CHANGELOG entry opens by saying
+what breaks.
+
+---
+
 ## Design
 
 - **No required dependencies.** Redis is opt-in via the `[redis]` extra, but

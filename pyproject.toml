@@ -7,10 +7,25 @@ name = "nodus-events"
 version = "0.1.0"
 description = "Distributed event bus with Redis pub/sub, source-instance dedup, and pre-rehydration buffering"
 authors = [{ name = "Shawn Knight" }]
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
+keywords = ["nodus", "events", "event-bus", "redis", "pubsub", "audit", "distributed"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Distributed Computing",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
 
 [project.optional-dependencies]
 redis = ["redis>=4.0.0"]
@@ -19,10 +34,15 @@ dev   = ["pytest>=8.0", "fakeredis>=2.0.0", "redis>=4.0.0"]
 [project.urls]
 Homepage = "https://github.com/Masterplanner25/nodus-events"
 Repository = "https://github.com/Masterplanner25/nodus-events"
+Changelog = "https://github.com/Masterplanner25/nodus-events/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Masterplanner25/nodus-events/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["nodus_events*"]
+
+[tool.setuptools.package-data]
+nodus_events = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
