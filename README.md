@@ -8,7 +8,7 @@ An `EventBus` broadcasts events over Redis pub/sub and, if you give it an
 dependencies: Redis needs the `[redis]` extra and a reachable server, and with
 `enabled=False` the bus only records locally.
 
-> **Status:** v0.1.0 — published on [PyPI](https://pypi.org/project/nodus-events/).
+> **Status:** v0.2.0 — published on [PyPI](https://pypi.org/project/nodus-events/).
 
 ---
 
