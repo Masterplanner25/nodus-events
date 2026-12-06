@@ -4,16 +4,18 @@
 > Part of the [Masterplan Infinite Weave](https://www.the-master-plan.com/) ecosystem.
 > Created by Shawn Knight.
 
-**Notes:** Redis is optional; pure Python fallback.
+**Notes:** Redis is optional (`[redis]` extra), but `EventBusConfig.enabled`
+defaults to true; set `enabled=False` or `NODUS_EVENT_BUS_ENABLED=false` for
+local-only use.
 
 ## Status
 
-v0.1.0 — prepared, not yet published. All GitHub repos aligned at github.com/Masterplanner25.
+v0.1.0 — published on PyPI. All GitHub repos aligned at github.com/Masterplanner25.
 
 ## Install
 
 ```
-pip install nodus-events  # once published
+pip install nodus-events
 pip install -e . --no-deps  # dev install
 ```
 

@@ -51,16 +51,14 @@ clean today and there is no ruff config here, so it is not a gate.
 - **`get_event_bus(config)` ignores `config` after the first call** in a process; it
   returns the cached bus. Tests that need a different config call `reset_event_bus()`.
 - **`EventBusConfig` reads the environment by default**: `REDIS_URL` (falling back to
-  `redis://localhost:6379/0`), `NODUS_EVENT_BUS_CHANNEL`, `NODUS_EVENT_BUS_ENABLED`. The
-  0.1.0 CHANGELOG entry describes `redis_url` as defaulting to local-only and names a
-  `reconnect_delay_secs` field; the dataclass in `nodus_events/config.py` has
-  `reconnect_base_delay` and `reconnect_max_delay`. Trust the code.
+  `redis://localhost:6379/0`), `NODUS_EVENT_BUS_CHANNEL`, `NODUS_EVENT_BUS_ENABLED`
+  (default true). So a default bus tries Redis; local-only is `enabled=False`. The
+  reconnect fields are `reconnect_base_delay` and `reconnect_max_delay`. Trust the code.
 
 ## Version: one place
 
 `pyproject.toml` (`version =`). No `__version__`, no test pins it. The status lines in
-`README.md` and `llms.txt` name it as prose (`llms.txt` still says "not yet published";
-it is on PyPI).
+`README.md` and `llms.txt` name it as prose.
 
 ## Release
 
