@@ -7,13 +7,18 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] — 2026-12-06
+
 **Events that were dropped are now delivered.** The default `instance_id` is per
 process (#4), so processes sharing a host or a pod, which used to skip each
 other's events, now receive them. A bus whose publishes failed recovers when Redis
 does (#5), where it used to stay off. A setup that relied on `HOSTNAME` to make
 processes skip each other must set `INSTANCE_ID` instead. Under the README's
-Compatibility rules a change to which events are delivered makes the next release a
-minor (0.2.0).
+Compatibility rules a change to which events are delivered makes this a minor
+release. The API is unchanged except for additions (`with_payload`, two
+`get_status()` keys).
 
 ### Changed
 
@@ -141,4 +146,5 @@ Initial release.
 No git tags or GitHub releases exist for this package; each version links to
 its PyPI release.
 
+[0.2.0]: https://github.com/Masterplanner25/nodus-events/releases/tag/v0.2.0
 [0.1.0]: https://pypi.org/project/nodus-events/0.1.0/
