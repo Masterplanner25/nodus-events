@@ -36,6 +36,7 @@ jobs:
       # nothing.
       - name: Pytest (3.11, 3.12, 3.13), failing on any skip
         run: |
+          set -o pipefail  # pytest is piped into tee; without this a failing test passes the step
           for v in 3.11 3.12 3.13; do
             python$v -m pip install --quiet -e ".[dev]"
             python$v -m pytest -q -rs | tee /tmp/pytest-$v.txt
@@ -98,6 +99,7 @@ jobs:
 
       - name: nodus-sdk's nodus-events tests against this checkout
         run: |
+          set -o pipefail  # pytest is piped into tee; without this a failing test passes the step
           git clone --depth 1 https://github.com/Masterplanner25/nodus-sdk /tmp/nodus-sdk
           python -m pip install --quiet -e "/tmp/nodus-sdk[workflow,redis,dev]"
           # After nodus-sdk, so this checkout replaces the PyPI release.
